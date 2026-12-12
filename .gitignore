@@ -1,0 +1,8 @@
+node_modules/
+dist/
+lib/
+release/
+*.tgz
+*.zip
+*.tsbuildinfo
+.DS_Store

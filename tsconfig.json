@@ -1,0 +1,21 @@
+{
+  "extends": "./tsconfig.base.json",
+  "include": [
+    "packages/core/src/**/*.ts",
+    "packages/ui/src/**/*.ts",
+    "packages/ui/src/**/*.tsx",
+    "packages/hanako/src/**/*.ts",
+    "packages/hanako/src/**/*.tsx",
+    "packages/dsh/src/**/*.ts",
+    "packages/dsh/src/**/*.tsx",
+    "tests/**/*.ts"
+  ],
+  "compilerOptions": {
+    "noEmit": true,
+    "baseUrl": ".",
+    "paths": {
+      "@gat/core": ["packages/core/src/index.ts"],
+      "@gat/ui": ["packages/ui/src/index.ts"]
+    }
+  }
+}

@@ -1,0 +1,3 @@
+- insert:
+    - id: github-actions-manager
+      name: dsh-plugin-github-actions

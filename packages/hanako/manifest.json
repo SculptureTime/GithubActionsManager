@@ -1,0 +1,58 @@
+{
+  "manifestVersion": 2,
+  "id": "github-actions-manager",
+  "name": "GitHub Actions Manager",
+  "version": "1.0.0",
+  "minAppVersion": "1.6.19-beta",
+  "description": "多账号 GitHub Actions 管理中心：工作流动态参数触发、步骤级脱敏日志、7 步定时任务诊断、Secrets 公钥加密与 AI 审批工具集。",
+  "icon": "assets/icon.svg",
+  "entry": "index.js",
+  "capabilities": [
+    "app/tools.expose-to-model",
+    "app/ui.open-external",
+    "app/ui.clipboard-write"
+  ],
+  "network": {
+    "allowedHosts": [
+      "api.github.com",
+      "*.githubusercontent.com",
+      "*.blob.core.windows.net",
+      "www.githubstatus.com"
+    ],
+    "methods": [
+      "GET",
+      "POST",
+      "PUT",
+      "PATCH",
+      "DELETE"
+    ],
+    "defaultTimeoutMs": 15000,
+    "maxResponseBytes": 5242880
+  },
+  "contributes": {
+    "cards": [
+      {
+        "id": "dashboard",
+        "title": "GitHub Actions",
+        "description": "GitHub Actions 跨仓库管理中心完整页面",
+        "route": "/dashboard.html",
+        "realization": "page",
+        "siteNavEntry": true,
+        "pageIcon": "assets/nav-icon.svg",
+        "face": {
+          "image": "assets/cover.svg"
+        }
+      },
+      {
+        "id": "widget",
+        "title": "GitHub Actions 状态概览",
+        "description": "关注仓库构建进度与异常提醒紧凑卡片",
+        "route": "/widget.html",
+        "realization": "card",
+        "face": {
+          "image": "assets/cover.svg"
+        }
+      }
+    ]
+  }
+}

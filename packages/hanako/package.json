@@ -1,0 +1,13 @@
+{
+  "name": "@gat/hanako",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@gat/core": "workspace:*",
+    "@gat/ui": "workspace:*",
+    "hono": "^4.7.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  }
+}
