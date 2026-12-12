@@ -9,6 +9,7 @@
   },
   "scripts": {
     "build": "node scripts/build-all.mjs",
+    "build:hanako": "node scripts/build-all.mjs --hanako-only",
     "build:dsh": "node scripts/build-all.mjs --dsh-only",
     "test": "vitest run",
     "test:unit": "vitest run tests/core.test.ts tests/hosts.test.ts",

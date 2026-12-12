@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { unzipSync } from 'fflate'
 import { JSDOM } from 'jsdom'
 import React from 'react'
 import ReactDOM from 'react-dom'
@@ -234,5 +236,109 @@ describe('Built release bundle smoke verification', () => {
     const code = `await import(${JSON.stringify(pathToFileURL(bundle).href)}); console.log('ok')`
     const output = execFileSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8' })
     expect(output.trim()).toBe('ok')
+  })
+
+  it('validates standalone Hanako v2 App ZIP structure, manifest, assets, and vendored SDK integrity', async () => {
+    const zipPath = resolve(__dirname, '../release/github-actions-manager-hanako-1.0.0.zip')
+    const shaPath = resolve(__dirname, '../release/github-actions-manager-hanako-1.0.0.zip.sha256')
+    const provenancePath = resolve(__dirname, '../vendor/hana-sdk/SDK_PROVENANCE.json')
+
+    const zipBytes = await readFile(zipPath)
+    const actualZipHash = createHash('sha256').update(zipBytes).digest('hex')
+    const shaContent = (await readFile(shaPath, 'utf8')).trim()
+    expect(shaContent).toBe(`${actualZipHash}  github-actions-manager-hanako-1.0.0.zip`)
+
+    const entries = unzipSync(new Uint8Array(zipBytes))
+    const names = Object.keys(entries)
+    expect(names.length).toBeGreaterThan(10)
+    for (const entryName of names) {
+      expect(entryName.startsWith('github-actions-manager/')).toBe(true)
+      expect(entryName.includes('\\')).toBe(false)
+      expect(entryName.includes('..')).toBe(false)
+    }
+
+    const readZipText = (rel: string): string => {
+      const bytes = entries[`github-actions-manager/${rel}`]
+      expect(bytes, `ZIP 缺少必需文件：${rel}`).toBeDefined()
+      return new TextDecoder('utf-8').decode(bytes)
+    }
+
+    const manifest = JSON.parse(readZipText('manifest.json')) as {
+      manifestVersion: number
+      id: string
+      name: string
+      version: string
+      minAppVersion: string
+      icon: string
+      entry: string
+      capabilities: string[]
+      network: { allowedHosts: string[] }
+      contributes: {
+        cards: Array<{
+          id: string
+          route: string
+          pageIcon?: string
+          face?: { image?: string }
+        }>
+      }
+    }
+
+    expect(manifest.manifestVersion).toBe(2)
+    expect(manifest.id).toBe('github-actions-manager')
+    expect(manifest.entry).toBe('index.js')
+    expect(manifest.capabilities).toEqual(
+      expect.arrayContaining(['app/tools.expose-to-model', 'app/ui.open-external', 'app/ui.clipboard-write']),
+    )
+    expect(manifest.network.allowedHosts).toEqual(
+      expect.arrayContaining(['api.github.com', '*.githubusercontent.com', '*.blob.core.windows.net', 'www.githubstatus.com']),
+    )
+
+    // 校验图标、卡片路由、封面图、导航图标与前端入口均打包齐全
+    expect(readZipText(manifest.icon).length).toBeGreaterThan(0)
+    for (const card of manifest.contributes.cards) {
+      const htmlPath = `ui/${card.route.replace(/^\//, '')}`
+      expect(readZipText(htmlPath)).toContain('./assets/app.js')
+      if (card.pageIcon) {
+        expect(readZipText(`ui/${card.pageIcon}`).length).toBeGreaterThan(0)
+      }
+      if (card.face?.image) {
+        expect(readZipText(`ui/${card.face.image}`).length).toBeGreaterThan(0)
+      }
+    }
+
+    const serverJs = readZipText('index.js')
+    expect(serverJs).toContain('./sdk/app-contract/server-client.js')
+    const appJs = readZipText('ui/assets/app.js')
+    expect(appJs).toContain('./sdk.js')
+
+    // 校验打包进 ZIP 的官方 SDK 运行时与 vendor/hana-sdk/SDK_PROVENANCE.json SHA256 完全一致
+    const provenance = JSON.parse(await readFile(provenancePath, 'utf8')) as {
+      version: string
+      license: string
+      files: Record<string, string>
+    }
+    expect(provenance.license).toBe('Apache-2.0')
+
+    const sdkMapping: Array<[string, string]> = [
+      ['dist/ui.js', 'ui/assets/sdk.js'],
+      ['dist/app-contract/bus-requests.js', 'sdk/app-contract/bus-requests.js'],
+      ['dist/app-contract/model-stream.js', 'sdk/app-contract/model-stream.js'],
+      ['dist/app-contract/rpc-error.js', 'sdk/app-contract/rpc-error.js'],
+      ['dist/app-contract/sdk-error.js', 'sdk/app-contract/sdk-error.js'],
+      ['dist/app-contract/server-client.js', 'sdk/app-contract/server-client.js'],
+      ['LICENSE', 'sdk/LICENSE'],
+    ]
+
+    for (const [vendorRel, zipRel] of sdkMapping) {
+      const zipFileBytes = entries[`github-actions-manager/${zipRel}`]
+      expect(zipFileBytes, `ZIP 缺少官方 SDK 文件：${zipRel}`).toBeDefined()
+      const digest = createHash('sha256').update(zipFileBytes!).digest('hex')
+      expect(digest).toBe(provenance.files[vendorRel])
+    }
+
+    // 校验构建脚本不存在任何本机 HanaAgent 安装路径依赖
+    const buildScript = await readFile(resolve(__dirname, '../scripts/build-all.mjs'), 'utf8')
+    expect(buildScript).not.toContain('HanaAgent')
+    expect(buildScript).not.toContain('server-app-1.6.19-beta.tar.gz')
   })
 })

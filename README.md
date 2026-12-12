@@ -9,7 +9,7 @@
 | 运行环境 / 宿主 | 支持版本范围 | 已验证版本 | 规范说明 |
 | :--- | :--- | :--- | :--- |
 | **DeepSeek Harness (DSH)** | `>=0.2.0-rc.1 <0.3.0` | `0.2.2-rc.5` | Cordis Host + Web Client Lazy-CJS 模块 + `webServer` RPC 通道 |
-| **OpenHanako (HanaAgent)** | `>=1.6.19-beta` | `1.6.19-beta` | v2 App 规范（`manifestVersion: 2`、双卡片 + 受控网络白名单） |
+| **OpenHanako (HanaAgent)** | `>=1.6.19-beta` | `1.6.19-beta` / `1.6.60-beta` | v2 App 规范（`manifestVersion: 2`、双卡片 + 受控网络白名单、内嵌官方 Apache-2.0 `@hana/app-sdk@1.6.60-beta`） |
 | **Node.js** | `>=22.0.0` | `24.11.1` | 宿主与本地构建运行环境 |
 | **GitHub REST API** | `2026-03-10` | `2026-03-10` | `workflow_dispatch` 直返 `workflow_run_id`、`schedule.timezone`（IANA 时区） |
 
@@ -72,6 +72,8 @@ github-actions-manager/
 │   └── hanako/     # OpenHanako / HanaAgent v2 App（manifestVersion: 2 + Hono 路由 + 双卡片）
 ├── scripts/
 │   └── build-all.mjs
+├── vendor/
+│   └── hana-sdk/   # 固定版本的官方 @hana/app-sdk@1.6.60-beta 运行时子集（Apache-2.0，附 LICENSE 与 SHA256 校验清单）
 ├── tests/
 ├── LICENSE
 └── README.md
@@ -79,19 +81,23 @@ github-actions-manager/
 
 ## 本地构建与测试
 
+构建完全独立，**不需要本机预装 OpenHanako / HanaAgent**，支持 Windows 与 Linux 环境：
+
 ```bash
-pnpm install
+pnpm install --frozen-lockfile
 pnpm run typecheck
 pnpm run test:unit
-pnpm run build:dsh   # 仅构建 DSH 产物（无本机 HanaAgent 时可用）
-pnpm run build       # 构建 DSH 与 Hanako 双平台安装包
-pnpm test            # 全量单元测试与双平台产物烟测
+pnpm run build:hanako # 仅构建 Hanako v2 App ZIP 安装包与 SHA256 校验文件
+pnpm run build:dsh    # 仅构建 DSH 预构建组合包
+pnpm run build        # 同时构建 Hanako 与 DSH 双平台安装包
+pnpm test             # 全量单元测试与双平台产物烟测（含 ZIP 结构与 SDK 校验）
 ```
 
 完整构建后会在 `release/` 目录生成：
+- `github-actions-manager-hanako-1.0.0.zip`：OpenHanako / HanaAgent v2 App 完整安装包
+- `github-actions-manager-hanako-1.0.0.zip.sha256`：Hanako 安装包 SHA256 校验文件
 - `dsh-plugin-github-actions-1.0.0.tgz`：DSH 预构建组合包
-- `github-actions-manager-hanako-1.0.0.zip`：OpenHanako / HanaAgent v2 App 安装包
-- `SHA256SUMS.txt`：产物校验摘要
+- `SHA256SUMS.txt`：全部产物校验摘要
 
 ## 安装方式
 

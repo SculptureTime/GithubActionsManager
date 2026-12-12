@@ -1,143 +1,73 @@
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { cp, mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
+import { zipSync } from 'fflate'
 
 const require = createRequire(import.meta.url)
 const LIBSODIUM_CJS_ENTRY = require.resolve('libsodium-wrappers')
 // ESM 产物中内联的 CJS 依赖（libsodium 通过 require('crypto') 获取随机数）需要真实的 require，否则宿主加载时报 No secure random number generator found
-const NODE_ESM_REQUIRE_BANNER = { js: "import { createRequire as __gatCreateRequire } from 'node:module';\nimport { fileURLToPath as __gatFileURLToPath } from 'node:url';\nimport { dirname as __gatDirname } from 'node:path';\nconst require = __gatCreateRequire(import.meta.url);\nconst __filename = __gatFileURLToPath(import.meta.url);\nconst __dirname = __gatDirname(__filename);" }
+const NODE_ESM_REQUIRE_BANNER = {
+  js: "import { createRequire as __gatCreateRequire } from 'node:module';\nimport { fileURLToPath as __gatFileURLToPath } from 'node:url';\nimport { dirname as __gatDirname } from 'node:path';\nconst require = __gatCreateRequire(import.meta.url);\nconst __filename = __gatFileURLToPath(import.meta.url);\nconst __dirname = __gatDirname(__filename);",
+}
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '..')
 const RELEASE_DIR = join(ROOT, 'release')
 const DSH_PKG_DIR = join(ROOT, 'packages', 'dsh')
 const HANAKO_SRC_DIR = join(ROOT, 'packages', 'hanako')
+const HANAKO_VENDOR_SDK_DIR = join(ROOT, 'vendor', 'hana-sdk')
 const HANAKO_DIST_DIR = join(ROOT, 'dist', 'hanako', 'github-actions-manager')
-
-const HANA_SEED_TAR = 'C:\\Program Files\\HanaAgent\\resources\\seed\\server-app-1.6.19-beta.tar.gz'
 
 async function sha256File(filePath) {
   const bytes = await readFile(filePath)
   return createHash('sha256').update(bytes).digest('hex')
 }
 
-async function buildDshPlugin() {
-  const libDir = join(DSH_PKG_DIR, 'lib')
-  await rm(libDir, { recursive: true, force: true })
-  await mkdir(join(libDir, 'types', 'client'), { recursive: true })
+// 校验并复制仓库内固定版本的官方 @hana/app-sdk 运行时文件，不依赖本机 Hanako 安装目录
+async function installVendoredHanaSdk(appDir) {
+  const provenancePath = join(HANAKO_VENDOR_SDK_DIR, 'SDK_PROVENANCE.json')
+  const provenance = JSON.parse(await readFile(provenancePath, 'utf8'))
 
-  // 1. 构建 DSH Host 端入口（打包 @gat/core、libsodium、yaml、fflate、zod，外置 undici 与 node 内置模块）
-  await build({
-    entryPoints: [join(DSH_PKG_DIR, 'src', 'index.ts')],
-    outfile: join(libDir, 'index.js'),
-    bundle: true,
-    platform: 'node',
-    target: 'node22',
-    format: 'esm',
-    sourcemap: true,
-    banner: NODE_ESM_REQUIRE_BANNER,
-    external: ['undici', 'node:*'],
-    alias: {
-      '@gat/core': join(ROOT, 'packages', 'core', 'src', 'index.ts'),
-      'libsodium-wrappers': LIBSODIUM_CJS_ENTRY,
-    },
-  })
-
-  // 2. 构建 DSH Web Client 端入口：编译为 CJS 主体后包裹为 DSH 客户端模块系统规定的 window.__ModuleLoader__.load 惰性工厂格式
-  const clientResult = await build({
-    entryPoints: [join(DSH_PKG_DIR, 'src', 'client', 'index.tsx')],
-    bundle: true,
-    write: false,
-    platform: 'browser',
-    target: 'es2022',
-    format: 'cjs',
-    jsx: 'automatic',
-    external: ['react', 'react-dom', 'react/jsx-runtime'],
-    alias: {
-      '@gat/core': join(ROOT, 'packages', 'core', 'src', 'index.ts'),
-      '@gat/ui': join(ROOT, 'packages', 'ui', 'src', 'index.ts'),
-    },
-  })
-
-  const rawCjs = clientResult.outputFiles[0].text
-  const wrappedLazyClient = [
-    'window.__ModuleLoader__.load({',
-    '  id: "dsh-plugin-github-actions",',
-    '  factory: (require) => {',
-    '    var module = { exports: {} };',
-    '    var exports = module.exports;',
-    '    Object.defineProperty(exports, Symbol.toStringTag, { value: "Module" });',
-    rawCjs,
-    '    return module.exports;',
-    '  }',
-    '});',
-    '',
-  ].join('\n')
-
-  await writeFile(join(libDir, 'client.js'), wrappedLazyClient, 'utf8')
-  await writeFile(
-    join(libDir, 'types', 'index.d.ts'),
-    'export declare const name = "github-actions-manager";\nexport declare const inject: string[];\nexport declare function apply(ctx: unknown): void;\n',
-    'utf8',
-  )
-  await writeFile(
-    join(libDir, 'types', 'client', 'index.d.ts'),
-    'export declare const name = "github-actions-manager-client";\nexport declare const inject: string[];\nexport declare function apply(ctx: unknown): void;\n',
-    'utf8',
-  )
-  await writeFile(
-    join(DSH_PKG_DIR, 'README.md'),
-    '# dsh-plugin-github-actions\n\nGitHub Actions Manager bundle for DeepSeek Harness (DSH).\n\nInstall into a profile:\n\n```sh\ndsh plugin --profile default add ./dsh-plugin-github-actions-1.0.0.tgz\n```\n',
-    'utf8',
-  )
-
-  // 生成标准 npm .tgz 安装包
-  execFileSync('tar', [
-    '-czf',
-    join(RELEASE_DIR, 'dsh-plugin-github-actions-1.0.0.tgz'),
-    '--transform=s,^,package/,',
-    '-C',
-    DSH_PKG_DIR,
-    'package.json',
-    'cordis.patch.yml',
-    'icon.svg',
-    'README.md',
-    'lib',
-  ]).toString()
-}
-
-async function extractHanaSdkIntoApp(appDir) {
-  const tempDir = join(ROOT, 'dist', '.hana-sdk-extract')
-  await rm(tempDir, { recursive: true, force: true })
-  await mkdir(tempDir, { recursive: true })
-
-  if (!existsSync(HANA_SEED_TAR)) {
-    throw new Error(`未找到本机 HanaAgent SDK 种子包：${HANA_SEED_TAR}`)
+  for (const [relPath, expectedSha256] of Object.entries(provenance.files)) {
+    const absPath = join(HANAKO_VENDOR_SDK_DIR, ...relPath.split('/'))
+    const actualSha256 = await sha256File(absPath)
+    if (actualSha256 !== expectedSha256) {
+      throw new Error(`Vendored Hana SDK 校验失败：${relPath}（期望 ${expectedSha256}，实际 ${actualSha256}）`)
+    }
   }
 
-  execFileSync('tar', [
-    '-zxf',
-    HANA_SEED_TAR,
-    '-C',
-    tempDir,
-    'skills2set/hana-app-creator/assets/sdk/hana-app-sdk.tgz',
-  ])
-
-  const sdkTgz = join(tempDir, 'skills2set', 'hana-app-creator', 'assets', 'sdk', 'hana-app-sdk.tgz')
-  const unpackedDir = join(tempDir, 'unpacked')
-  await mkdir(unpackedDir, { recursive: true })
-  execFileSync('tar', ['-zxf', sdkTgz, '-C', unpackedDir])
-
-  const sdkDist = join(unpackedDir, 'package', 'dist')
-  await cp(sdkDist, join(appDir, 'sdk'), { recursive: true })
+  await mkdir(join(appDir, 'sdk', 'app-contract'), { recursive: true })
+  await cp(join(HANAKO_VENDOR_SDK_DIR, 'dist', 'app-contract'), join(appDir, 'sdk', 'app-contract'), { recursive: true })
+  await cp(join(HANAKO_VENDOR_SDK_DIR, 'LICENSE'), join(appDir, 'sdk', 'LICENSE'))
   await mkdir(join(appDir, 'ui', 'assets'), { recursive: true })
-  await cp(join(sdkDist, 'ui.js'), join(appDir, 'ui', 'assets', 'sdk.js'))
-  await rm(tempDir, { recursive: true, force: true })
+  await cp(join(HANAKO_VENDOR_SDK_DIR, 'dist', 'ui.js'), join(appDir, 'ui', 'assets', 'sdk.js'))
+}
+
+// 使用纯 Node + fflate 生成标准跨平台 ZIP（Windows / Linux 均使用 POSIX 路径分隔符）
+async function createZipFromDirectory(sourceDir, rootEntryName, zipOutputPath) {
+  const entries = {}
+
+  async function collectDir(currentDir, relPrefix) {
+    const dirents = await readdir(currentDir, { withFileTypes: true })
+    dirents.sort((a, b) => a.name.localeCompare(b.name))
+    for (const dirent of dirents) {
+      const fullPath = join(currentDir, dirent.name)
+      const relPosix = relPrefix ? `${relPrefix}/${dirent.name}` : dirent.name
+      if (dirent.isDirectory()) {
+        await collectDir(fullPath, relPosix)
+      } else if (dirent.isFile()) {
+        entries[`${rootEntryName}/${relPosix}`] = new Uint8Array(await readFile(fullPath))
+      }
+    }
+  }
+
+  await collectDir(sourceDir, '')
+  const zipped = zipSync(entries, { level: 6 })
+  await writeFile(zipOutputPath, zipped)
 }
 
 async function buildHanakoApp() {
@@ -145,7 +75,7 @@ async function buildHanakoApp() {
   await mkdir(join(HANAKO_DIST_DIR, 'assets'), { recursive: true })
   await mkdir(join(HANAKO_DIST_DIR, 'ui', 'assets'), { recursive: true })
 
-  await extractHanaSdkIntoApp(HANAKO_DIST_DIR)
+  await installVendoredHanaSdk(HANAKO_DIST_DIR)
 
   await cp(join(HANAKO_SRC_DIR, 'manifest.json'), join(HANAKO_DIST_DIR, 'manifest.json'))
   await cp(join(HANAKO_SRC_DIR, 'assets', 'icon.svg'), join(HANAKO_DIST_DIR, 'assets', 'icon.svg'))
@@ -192,47 +122,13 @@ async function buildHanakoApp() {
     },
   })
 
-  // 打包为标准 ZIP 归档（使用 Windows 内置 tar -a -cf 生成 .zip）
-  const zipOutput = join(RELEASE_DIR, 'github-actions-manager-hanako-1.0.0.zip')
+  const zipName = 'github-actions-manager-hanako-1.0.0.zip'
+  const zipOutput = join(RELEASE_DIR, zipName)
   await rm(zipOutput, { force: true })
-  execFileSync('tar', [
-    '-a',
-    '-cf',
-    zipOutput,
-    '-C',
-    dirname(HANAKO_DIST_DIR),
-    'github-actions-manager',
-  ])
-}
+  await createZipFromDirectory(HANAKO_DIST_DIR, 'github-actions-manager', zipOutput)
 
-async function main() {
-  const dshOnly = process.argv.includes('--dsh-only')
-  await mkdir(RELEASE_DIR, { recursive: true })
-
-  // Windows BSD tar 不一定支持 --transform，统一改用先组装 staging 目录再 tar 打包，跨平台 100% 稳定
-  await buildDshPluginPortable()
-  if (!dshOnly) {
-    await buildHanakoApp()
-  }
-
-  const files = await readdir(RELEASE_DIR)
-  const sumLines = []
-  for (const name of files.sort()) {
-    if (name === 'SHA256SUMS.txt') {
-      continue
-    }
-    const full = join(RELEASE_DIR, name)
-    const info = await stat(full)
-    if (info.isFile()) {
-      const digest = await sha256File(full)
-      sumLines.push(`${digest}  ${name}`)
-    }
-  }
-  await writeFile(join(RELEASE_DIR, 'SHA256SUMS.txt'), `${sumLines.join('\n')}\n`, 'utf8')
-  console.log('Build completed successfully:')
-  for (const line of sumLines) {
-    console.log(`  ${line}`)
-  }
+  const zipDigest = await sha256File(zipOutput)
+  await writeFile(join(RELEASE_DIR, `${zipName}.sha256`), `${zipDigest}  ${zipName}\n`, 'utf8')
 }
 
 async function buildDshPluginPortable() {
@@ -316,6 +212,42 @@ async function buildDshPluginPortable() {
   const tgzOut = join(RELEASE_DIR, 'dsh-plugin-github-actions-1.0.0.tgz')
   await rm(tgzOut, { force: true })
   execFileSync('tar', ['-czf', tgzOut, '-C', stagingRoot, 'package'])
+}
+
+async function main() {
+  const dshOnly = process.argv.includes('--dsh-only')
+  const hanakoOnly = process.argv.includes('--hanako-only')
+  if (dshOnly && hanakoOnly) {
+    throw new Error('不能同时指定 --dsh-only 和 --hanako-only')
+  }
+
+  await mkdir(RELEASE_DIR, { recursive: true })
+
+  if (!hanakoOnly) {
+    await buildDshPluginPortable()
+  }
+  if (!dshOnly) {
+    await buildHanakoApp()
+  }
+
+  const files = await readdir(RELEASE_DIR)
+  const sumLines = []
+  for (const name of files.sort()) {
+    if (name === 'SHA256SUMS.txt' || name.endsWith('.sha256')) {
+      continue
+    }
+    const full = join(RELEASE_DIR, name)
+    const info = await stat(full)
+    if (info.isFile()) {
+      const digest = await sha256File(full)
+      sumLines.push(`${digest}  ${name}`)
+    }
+  }
+  await writeFile(join(RELEASE_DIR, 'SHA256SUMS.txt'), `${sumLines.join('\n')}\n`, 'utf8')
+  console.log('Build completed successfully:')
+  for (const line of sumLines) {
+    console.log(`  ${line}`)
+  }
 }
 
 main().catch((err) => {
